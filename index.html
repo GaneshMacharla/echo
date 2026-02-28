@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ECHO — Temporal Puzzle Game</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0e1a;color:#e0e0e0;font-family:'Outfit',sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;overflow:hidden;user-select:none}
+#wrap{position:relative;display:flex;flex-direction:column;align-items:center}
+canvas{display:block;border:2px solid #1a2a4a;border-radius:6px;box-shadow:0 0 40px rgba(85,170,255,0.08),0 0 80px rgba(85,170,255,0.04)}
+#hud{font-family:'JetBrains Mono',monospace;font-size:13px;color:#5af;margin-top:12px;text-align:center;letter-spacing:1px;min-height:20px}
+#tape-bar{font-family:'JetBrains Mono',monospace;font-size:15px;color:#3df;margin-top:6px;text-align:center;letter-spacing:2px;min-height:22px;max-width:90vw;overflow:hidden;white-space:nowrap}
+#info{font-family:'JetBrains Mono',monospace;font-size:11px;color:#445;margin-top:12px;text-align:center}
+#title-screen{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:10;pointer-events:auto;background:radial-gradient(ellipse at center,rgba(85,170,255,0.06) 0%,transparent 70%)}
+#title-screen h1{font-family:'Outfit',sans-serif;font-size:80px;font-weight:700;color:#5af;text-shadow:0 0 30px #5af8,0 0 60px #5af4,0 0 100px #5af2;letter-spacing:16px;margin-bottom:8px}
+#title-screen .sub{font-family:'JetBrains Mono',monospace;font-size:13px;color:#667;letter-spacing:4px;margin-bottom:40px}
+#title-screen .start{font-family:'JetBrains Mono',monospace;font-size:15px;color:#3df;animation:pulse 1.8s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.3}50%{opacity:1}}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="c"></canvas>
+<div id="hud"></div>
+<div id="tape-bar"></div>
+<div id="info">Arrow Keys / WASD: Move &nbsp;|&nbsp; R: Restart &nbsp;|&nbsp; M: Mute</div>
+<div id="title-screen">
+<h1>ECHO</h1>
+<div class="sub">TEMPORAL PUZZLE GAME</div>
+<div class="start">[ PRESS ANY KEY TO BEGIN ]</div>
+</div>
+</div>
+<script>
+(()=>{
+'use strict';
+
+// ─── CONSTANTS ───
+const TILE=52,DIR_UP=0,DIR_DOWN=1,DIR_LEFT=2,DIR_RIGHT=3;
+const ARROW_SYM=['↑','↓','←','→'];
+const TAPE_CAP=64,MAX_ECHOES=3;
+const WALL=1,PLATE=2,EXIT=3,SPAWN=4;
+const LERP_FRAMES=6; // frames for smooth movement
+
+// ─── COLORS ───
+const C_BG='#080c16',C_FLOOR='#0f1523',C_FLOOR2='#111827';
+const C_WALL='#1a2844',C_WALL_HI='#263d6a',C_WALL_EDGE='#0d1528';
+const C_PLAYER='#3df0e0',C_PLATE='#1a5e35',C_PLATE_ON='#3dff7f';
+const C_EXIT='#7c3aed',C_EXIT_OPEN='#c084fc';
+const ECHO_COLORS=['#60a5fa','#f472b6','#fbbf24'];
+
+// ─── AUDIO ENGINE (Web Audio API — no files) ───
+let audioCtx=null, muted=false;
+function ensureAudio(){
+  if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  if(audioCtx.state==='suspended') audioCtx.resume();
+}
+function playTone(freq,dur,type='sine',vol=0.12,ramp=0.01){
+  if(muted||!audioCtx)return;
+  const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+  o.type=type;o.frequency.value=freq;
+  g.gain.setValueAtTime(0,audioCtx.currentTime);
+  g.gain.linearRampToValueAtTime(vol,audioCtx.currentTime+ramp);
+  g.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+dur);
+  o.connect(g);g.connect(audioCtx.destination);
+  o.start();o.stop(audioCtx.currentTime+dur);
+}
+function sfxMove(){playTone(280,0.06,'triangle',0.06,0.005);}
+function sfxPlateOn(){playTone(520,0.18,'sine',0.15,0.01);setTimeout(()=>playTone(780,0.15,'sine',0.1,0.01),80);}
+function sfxPlateOff(){playTone(320,0.12,'triangle',0.08,0.01);}
+function sfxEchoSpawn(){
+  playTone(220,0.3,'sawtooth',0.08,0.01);
+  setTimeout(()=>playTone(330,0.25,'sine',0.12,0.01),100);
+  setTimeout(()=>playTone(440,0.3,'sine',0.15,0.01),200);
+}
+function sfxWin(){
+  const notes=[523,659,784,1047];
+  notes.forEach((n,i)=>setTimeout(()=>playTone(n,0.35,'sine',0.15,0.01),i*100));
+}
+function sfxReset(){playTone(180,0.2,'sawtooth',0.06,0.01);}
+
+// ─── LEVELS ───
+const LEVELS=[
+  { name:'TUTORIAL', subtitle:'Learn the basics', cols:5, rows:5, echoesNeeded:0,
+    map:[
+      1,1,1,1,1,
+      1,4,0,0,1,
+      1,0,0,0,1,
+      1,0,2,0,1,
+      1,1,1,3,1
+    ],
+    plates:[[2,3]], exit:[3,4], spawn:[1,1]
+  },
+  { name:'FIRST ECHO', subtitle:'Cooperate with your past', cols:7, rows:6, echoesNeeded:1,
+    map:[
+      1,1,1,1,1,1,1,
+      1,4,0,0,0,0,1,
+      1,0,0,1,0,0,1,
+      1,0,0,1,0,0,1,
+      1,2,0,0,0,2,1,
+      1,1,1,1,3,1,1
+    ],
+    plates:[[1,4],[5,4]], exit:[4,5], spawn:[1,1]
+  },
+  { name:'THE CROSS', subtitle:'Paths intertwine', cols:7, rows:7, echoesNeeded:2,
+    map:[
+      1,1,1,1,1,1,1,
+      1,4,0,0,0,0,1,
+      1,0,1,0,1,0,1,
+      1,0,0,0,0,0,1,
+      1,0,1,0,1,0,1,
+      1,2,0,0,0,2,1,
+      1,1,2,1,3,1,1
+    ],
+    plates:[[1,5],[5,5],[2,6]], exit:[4,6], spawn:[1,1]
+  },
+  { name:'THE LOOP', subtitle:'Dance with your ghosts', cols:8, rows:8, echoesNeeded:2,
+    map:[
+      1,1,1,1,1,1,1,1,
+      1,4,0,0,0,0,0,1,
+      1,0,1,1,0,1,0,1,
+      1,0,0,0,0,0,0,1,
+      1,0,1,0,1,0,0,1,
+      1,0,0,0,0,0,1,1,
+      1,2,0,0,2,0,2,1,
+      1,1,1,1,1,3,1,1
+    ],
+    plates:[[1,6],[4,6],[6,6]], exit:[5,7], spawn:[1,1]
+  },
+  { name:'CONVERGENCE', subtitle:'Full orchestration', cols:9, rows:9, echoesNeeded:3,
+    map:[
+      1,1,1,1,1,1,1,1,1,
+      1,4,0,0,0,0,0,0,1,
+      1,0,1,0,1,0,1,0,1,
+      1,0,0,0,0,0,0,0,1,
+      1,0,1,0,0,0,1,0,1,
+      1,0,0,0,1,0,0,0,1,
+      1,0,1,2,0,2,1,0,1,
+      1,2,0,0,0,0,0,2,1,
+      1,1,1,1,3,1,1,1,1
+    ],
+    plates:[[3,6],[5,6],[1,7],[7,7]], exit:[4,8], spawn:[1,1]
+  }
+];
+
+// ─── STATE ───
+let canvas,ctx,hudEl,tapeEl;
+let level=0, phase='title'; // title|levelcard|record|duet|win
+let cols,rows,map,platePos,exitPos,spawnPos;
+let player,tape,echoes,tick,echoesNeeded;
+let particles=[],ambientParticles=[];
+let winTimer=0, levelCardTimer=0;
+let touchStartX=0,touchStartY=0;
+let screenShake=0;
+let prevPlateStates=[];
+let echoSpawnFx=[];
+
+// ─── SMOOTH MOVEMENT ───
+function createEntity(x,y){
+  return {x,y,drawX:x*TILE,drawY:y*TILE,lerpT:1};
+}
+function startLerp(entity){
+  entity.lerpT=0;
+}
+function updateLerp(entity){
+  if(entity.lerpT<1){
+    entity.lerpT=Math.min(1,entity.lerpT+1/LERP_FRAMES);
+    const t=easeOut(entity.lerpT);
+    entity.drawX+=(entity.x*TILE-entity.drawX)*t;
+    entity.drawY+=(entity.y*TILE-entity.drawY)*t;
+    if(entity.lerpT>=1){entity.drawX=entity.x*TILE;entity.drawY=entity.y*TILE;}
+  }
+}
+function snapLerp(entity){
+  entity.drawX=entity.x*TILE;entity.drawY=entity.y*TILE;entity.lerpT=1;
+}
+function easeOut(t){return 1-Math.pow(1-t,3);}
+
+// ─── INIT ───
+function init(){
+  canvas=document.getElementById('c');
+  ctx=canvas.getContext('2d');
+  hudEl=document.getElementById('hud');
+  tapeEl=document.getElementById('tape-bar');
+  canvas.width=9*TILE;canvas.height=9*TILE;
+  initAmbientParticles(canvas.width,canvas.height);
+  window.addEventListener('keydown',onKey);
+  canvas.addEventListener('touchstart',onTouchStart,{passive:false});
+  canvas.addEventListener('touchend',onTouchEnd,{passive:false});
+  requestAnimationFrame(loop);
+}
+
+function initAmbientParticles(w,h){
+  ambientParticles=[];
+  for(let i=0;i<25;i++){
+    ambientParticles.push({
+      x:Math.random()*w, y:Math.random()*h,
+      vx:(Math.random()-0.5)*0.2, vy:-0.15-Math.random()*0.3,
+      size:1+Math.random()*2, alpha:0.1+Math.random()*0.15,
+      color:['#5af','#3df0e0','#c084fc'][Math.floor(Math.random()*3)]
+    });
+  }
+}
+
+function loadLevel(idx){
+  const L=LEVELS[idx];
+  cols=L.cols; rows=L.rows;
+  map=L.map.slice();
+  platePos=L.plates.map(p=>({x:p[0],y:p[1],active:false}));
+  exitPos={x:L.exit[0],y:L.exit[1]};
+  spawnPos={x:L.spawn[0],y:L.spawn[1]};
+  echoesNeeded=L.echoesNeeded;
+  player=createEntity(spawnPos.x,spawnPos.y);
+  tape=[];
+  echoes=[];
+  tick=0;
+  particles=[];
+  echoSpawnFx=[];
+  winTimer=0;
+  prevPlateStates=platePos.map(()=>false);
+  canvas.width=cols*TILE;
+  canvas.height=rows*TILE;
+  initAmbientParticles(canvas.width,canvas.height);
+  // Show level card first
+  phase='levelcard';
+  levelCardTimer=90; // 1.5 seconds
+  updateHUD();
+}
+
+function resetLevel(){
+  sfxReset();
+  const L=LEVELS[level];
+  cols=L.cols; rows=L.rows;
+  map=L.map.slice();
+  platePos=L.plates.map(p=>({x:p[0],y:p[1],active:false}));
+  exitPos={x:L.exit[0],y:L.exit[1]};
+  spawnPos={x:L.spawn[0],y:L.spawn[1]};
+  echoesNeeded=L.echoesNeeded;
+  player=createEntity(spawnPos.x,spawnPos.y);
+  tape=[];
+  echoes=[];
+  tick=0;
+  particles=[];
+  echoSpawnFx=[];
+  winTimer=0;
+  prevPlateStates=platePos.map(()=>false);
+  phase='record';
+  updateHUD();
+}
+
+// ─── INPUT ───
+function onKey(e){
+  ensureAudio();
+  if(phase==='title'){
+    document.getElementById('title-screen').style.display='none';
+    loadLevel(0);
+    return;
+  }
+  if(phase==='levelcard')return; // no input during card
+  if(e.key==='m'||e.key==='M'){muted=!muted;return;}
+  if(e.key==='r'||e.key==='R'){resetLevel();return;}
+  if(phase==='win')return;
+  let dir=-1;
+  if(e.key==='ArrowUp'||e.key==='w'||e.key==='W')dir=DIR_UP;
+  else if(e.key==='ArrowDown'||e.key==='s'||e.key==='S')dir=DIR_DOWN;
+  else if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A')dir=DIR_LEFT;
+  else if(e.key==='ArrowRight'||e.key==='d'||e.key==='D')dir=DIR_RIGHT;
+  if(dir>=0){e.preventDefault();step(dir);}
+}
+
+function onTouchStart(e){
+  e.preventDefault();ensureAudio();
+  const t=e.touches[0];
+  touchStartX=t.clientX;touchStartY=t.clientY;
+}
+function onTouchEnd(e){
+  e.preventDefault();
+  if(phase==='title'){
+    document.getElementById('title-screen').style.display='none';
+    loadLevel(0);return;
+  }
+  if(phase==='win'||phase==='levelcard')return;
+  const t=e.changedTouches[0];
+  const dx=t.clientX-touchStartX,dy=t.clientY-touchStartY;
+  if(Math.abs(dx)<20&&Math.abs(dy)<20)return;
+  let dir;
+  if(Math.abs(dx)>Math.abs(dy))dir=dx>0?DIR_RIGHT:DIR_LEFT;
+  else dir=dy>0?DIR_DOWN:DIR_UP;
+  step(dir);
+}
+
+// ─── GAME LOGIC ───
+function moveEntity(entity,dir){
+  let nx=entity.x,ny=entity.y;
+  if(dir===DIR_UP)ny--;
+  if(dir===DIR_DOWN)ny++;
+  if(dir===DIR_LEFT)nx--;
+  if(dir===DIR_RIGHT)nx++;
+  if(nx<0||ny<0||nx>=cols||ny>=rows)return false;
+  if(map[ny*cols+nx]===WALL)return false;
+  entity.x=nx;entity.y=ny;
+  startLerp(entity);
+  return true;
+}
+
+function step(dir){
+  if(player.lerpT<0.6)return; // prevent spamming during animation
+
+  // Move player
+  const moved=moveEntity(player,dir);
+  if(moved) sfxMove();
+
+  // Record
+  if(phase==='record'||phase==='duet'){
+    tape.push(dir);
+  }
+
+  // Advance echoes
+  for(const echo of echoes){
+    const ed=echo.tape[tick%echo.tape.length];
+    moveEntity(echo,ed);
+  }
+  tick++;
+
+  // Save previous plate states for SFX
+  const prevStates=platePos.map(p=>p.active);
+
+  // Check: player reached exit during record phase
+  if(phase==='record'&&player.x===exitPos.x&&player.y===exitPos.y){
+    if(echoesNeeded===0){
+      // Level 1 (tutorial): just walk onto exit = win
+      // But still check plates
+      updatePlates();
+      triggerWin();return;
+    }
+    spawnEcho();
+    return;
+  }
+
+  // Check tape cap during record
+  if(phase==='record'&&tape.length>=TAPE_CAP){
+    spawnEcho();return;
+  }
+
+  // During duet: player reached exit
+  if(phase==='duet'&&player.x===exitPos.x&&player.y===exitPos.y){
+    updatePlates();
+    if(allPlatesActive()){
+      triggerWin();return;
+    }
+    if(echoes.length<MAX_ECHOES){
+      spawnEcho();return;
+    }
+  }
+
+  // Tape cap during duet
+  if(phase==='duet'&&tape.length>=TAPE_CAP){
+    if(echoes.length<MAX_ECHOES){
+      spawnEcho();return;
+    }
+  }
+
+  updatePlates();
+
+  // Plate SFX
+  for(let i=0;i<platePos.length;i++){
+    if(platePos[i].active&&!prevStates[i]) sfxPlateOn();
+    else if(!platePos[i].active&&prevStates[i]) sfxPlateOff();
+  }
+
+  // Win check every step in duet
+  if(phase==='duet'&&allPlatesActive()&&player.x===exitPos.x&&player.y===exitPos.y){
+    triggerWin();
+  }
+
+  updateHUD();
+}
+
+function spawnEcho(){
+  if(tape.length===0)return;
+  sfxEchoSpawn();
+  const echoEntity=createEntity(spawnPos.x,spawnPos.y);
+  echoEntity.tape=tape.slice();
+  echoEntity.color=ECHO_COLORS[echoes.length%3];
+  echoes.push(echoEntity);
+  tape=[];
+  player.x=spawnPos.x;player.y=spawnPos.y;
+  snapLerp(player);
+  tick=0;
+  // Reset echo positions
+  for(const echo of echoes){
+    echo.x=spawnPos.x;echo.y=spawnPos.y;
+    snapLerp(echo);
+  }
+  // Echo spawn visual FX
+  echoSpawnFx.push({x:spawnPos.x*TILE+TILE/2,y:spawnPos.y*TILE+TILE/2,life:30,maxLife:30,color:echoEntity.color});
+  screenShake=8;
+  phase='duet';
+  updateHUD();
+}
+
+function updatePlates(){
+  const entities=[player,...echoes];
+  for(const p of platePos){
+    p.active=false;
+    for(const e of entities){
+      if(e.x===p.x&&e.y===p.y){p.active=true;break;}
+    }
+  }
+}
+
+function allPlatesActive(){
+  return platePos.every(p=>p.active);
+}
+
+function triggerWin(){
+  phase='win';
+  winTimer=140;
+  sfxWin();
+  screenShake=12;
+  // Big particle burst from center of screen
+  const cx=cols*TILE/2, cy=rows*TILE/2;
+  for(let i=0;i<80;i++){
+    const angle=Math.random()*Math.PI*2;
+    const speed=1+Math.random()*4;
+    particles.push({
+      x:cx,y:cy,
+      vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-1,
+      life:80+Math.random()*60,
+      color:['#3df0e0','#c084fc','#3dff7f','#fbbf24','#f472b6','#fff'][Math.floor(Math.random()*6)],
+      size:2+Math.random()*4
+    });
+  }
+  // Ring of particles from exit
+  const ex=exitPos.x*TILE+TILE/2, ey=exitPos.y*TILE+TILE/2;
+  for(let i=0;i<30;i++){
+    const angle=i/30*Math.PI*2;
+    particles.push({
+      x:ex,y:ey,
+      vx:Math.cos(angle)*3,vy:Math.sin(angle)*3,
+      life:50+Math.random()*30,
+      color:'#c084fc',
+      size:2+Math.random()*2
+    });
+  }
+  updateHUD();
+}
+
+function updateHUD(){
+  if(phase==='title')return;
+  const L=LEVELS[level];
+  let phaseText='';
+  if(phase==='record')phaseText='⏺ RECORDING';
+  else if(phase==='duet')phaseText=`👻 ECHO × ${echoes.length}`;
+  else if(phase==='win')phaseText='✦ COMPLETE';
+  else if(phase==='levelcard')phaseText='';
+  const movesText=(phase==='levelcard')?'':`Moves: ${tape.length}/${TAPE_CAP}`;
+  hudEl.textContent=phase==='levelcard'?'':`${L.name}  ·  ${phaseText}  ·  ${movesText}`;
+  tapeEl.textContent=tape.map(d=>ARROW_SYM[d]).join(' ');
+}
+
+// ─── RENDER ───
+let frameCount=0;
+function loop(){
+  requestAnimationFrame(loop);
+  frameCount++;
+
+  if(phase==='title'){renderTitle();return;}
+
+  if(phase==='levelcard'){
+    renderLevelCard();
+    levelCardTimer--;
+    if(levelCardTimer<=0) phase='record';
+    updateHUD();
+    return;
+  }
+
+  // Update lerps
+  updateLerp(player);
+  for(const e of echoes) updateLerp(e);
+
+  // Screen shake decay
+  if(screenShake>0) screenShake*=0.88;
+  if(screenShake<0.3) screenShake=0;
+
+  render();
+
+  if(phase==='win'){
+    winTimer--;
+    updateParticles();
+    if(winTimer<=0){
+      level++;
+      if(level>=LEVELS.length){
+        phase='title';
+        level=0;
+        document.getElementById('title-screen').style.display='flex';
+        document.querySelector('#title-screen .sub').textContent='YOU CONQUERED TIME';
+        document.querySelector('#title-screen .start').textContent='[ PRESS ANY KEY TO PLAY AGAIN ]';
+        canvas.width=9*TILE;canvas.height=9*TILE;
+        initAmbientParticles(canvas.width,canvas.height);
+      } else {
+        loadLevel(level);
+      }
+    }
+  }
+
+  // Update echo spawn FX
+  for(let i=echoSpawnFx.length-1;i>=0;i--){
+    echoSpawnFx[i].life--;
+    if(echoSpawnFx[i].life<=0) echoSpawnFx.splice(i,1);
+  }
+}
+
+function renderTitle(){
+  const W=canvas.width,H=canvas.height;
+  ctx.fillStyle=C_BG;
+  ctx.fillRect(0,0,W,H);
+  drawAmbientParticles(W,H);
+  drawScanlines(W,H);
+  drawVignette(W,H);
+}
+
+function renderLevelCard(){
+  const W=cols*TILE,H=rows*TILE;
+  ctx.fillStyle=C_BG;
+  ctx.fillRect(0,0,W,H);
+
+  const progress=1-levelCardTimer/90;
+  const alpha=progress<0.15?progress/0.15:progress>0.8?1-(progress-0.8)/0.2:1;
+
+  // Level number
+  ctx.globalAlpha=alpha*0.3;
+  ctx.fillStyle='#5af';
+  ctx.font='bold 100px Outfit';
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(''+(level+1),W/2,H/2-10);
+
+  // Level name
+  ctx.globalAlpha=alpha;
+  ctx.fillStyle='#fff';
+  ctx.font='bold 26px Outfit';
+  ctx.fillText(LEVELS[level].name,W/2,H/2-10);
+
+  // Subtitle
+  ctx.globalAlpha=alpha*0.5;
+  ctx.fillStyle='#5af';
+  ctx.font='14px JetBrains Mono';
+  ctx.fillText(LEVELS[level].subtitle,W/2,H/2+20);
+
+  // Decorative line
+  ctx.globalAlpha=alpha*0.3;
+  ctx.strokeStyle='#5af';
+  ctx.lineWidth=1;
+  const lineW=120*alpha;
+  ctx.beginPath();
+  ctx.moveTo(W/2-lineW,H/2+40);
+  ctx.lineTo(W/2+lineW,H/2+40);
+  ctx.stroke();
+
+  ctx.globalAlpha=1;
+  drawAmbientParticles(W,H);
+  drawScanlines(W,H);
+  drawVignette(W,H);
+}
+
+function render(){
+  const W=cols*TILE,H=rows*TILE;
+
+  // Apply screen shake
+  ctx.save();
+  if(screenShake>0){
+    const sx=(Math.random()-0.5)*screenShake;
+    const sy=(Math.random()-0.5)*screenShake;
+    ctx.translate(sx,sy);
+  }
+
+  ctx.fillStyle=C_BG;
+  ctx.fillRect(-5,-5,W+10,H+10);
+
+  // Draw grid tiles
+  for(let y=0;y<rows;y++){
+    for(let x=0;x<cols;x++){
+      const t=map[y*cols+x];
+      const px=x*TILE,py=y*TILE;
+      if(t===WALL){
+        // 3D-ish wall
+        ctx.fillStyle=C_WALL_EDGE;
+        ctx.fillRect(px,py,TILE,TILE);
+        ctx.fillStyle=C_WALL;
+        ctx.fillRect(px+1,py+1,TILE-2,TILE-4);
+        ctx.fillStyle=C_WALL_HI;
+        ctx.fillRect(px+3,py+3,TILE-6,TILE-10);
+        // Top edge highlight
+        ctx.fillStyle='rgba(100,160,255,0.04)';
+        ctx.fillRect(px+3,py+3,TILE-6,2);
+      } else {
+        // Floor tile with subtle grid
+        ctx.fillStyle=(x+y)%2===0?C_FLOOR:C_FLOOR2;
+        ctx.fillRect(px+1,py+1,TILE-2,TILE-2);
+        // Subtle border
+        ctx.strokeStyle='rgba(255,255,255,0.015)';
+        ctx.strokeRect(px+1.5,py+1.5,TILE-3,TILE-3);
+      }
+    }
+  }
+
+  // Draw pressure plates
+  for(const p of platePos){
+    const px=p.x*TILE,py=p.y*TILE;
+    const pulse=Math.sin(frameCount*0.12)*0.15;
+
+    if(p.active){
+      // Active plate — bright glow
+      ctx.globalAlpha=0.15+pulse*0.5;
+      ctx.fillStyle=C_PLATE_ON;
+      ctx.beginPath();
+      ctx.arc(px+TILE/2,py+TILE/2,TILE/2+2,0,Math.PI*2);
+      ctx.fill();
+
+      ctx.globalAlpha=0.8;
+      ctx.fillStyle=C_PLATE_ON;
+      ctx.beginPath();
+      ctx.arc(px+TILE/2,py+TILE/2,TILE/2-8,0,Math.PI*2);
+      ctx.fill();
+
+      ctx.globalAlpha=0.5;
+      ctx.fillStyle='#fff';
+      ctx.beginPath();
+      ctx.arc(px+TILE/2,py+TILE/2,6,0,Math.PI*2);
+      ctx.fill();
+    } else {
+      // Inactive plate
+      ctx.globalAlpha=0.25+pulse*0.1;
+      ctx.fillStyle=C_PLATE;
+      ctx.beginPath();
+      ctx.arc(px+TILE/2,py+TILE/2,TILE/2-6,0,Math.PI*2);
+      ctx.fill();
+
+      ctx.globalAlpha=0.15;
+      ctx.strokeStyle=C_PLATE_ON;
+      ctx.lineWidth=1.5;
+      ctx.beginPath();
+      ctx.arc(px+TILE/2,py+TILE/2,TILE/2-6,0,Math.PI*2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+  }
+
+  // Draw exit
+  {
+    const open=allPlatesActive();
+    const px=exitPos.x*TILE,py=exitPos.y*TILE;
+    const pulse=Math.sin(frameCount*0.08);
+
+    if(open){
+      // Open exit — bright pulsing
+      ctx.globalAlpha=0.2+pulse*0.1;
+      ctx.fillStyle=C_EXIT_OPEN;
+      ctx.fillRect(px-2,py-2,TILE+4,TILE+4);
+
+      ctx.globalAlpha=0.7+pulse*0.2;
+      ctx.fillStyle=C_EXIT_OPEN;
+      ctx.fillRect(px+4,py+4,TILE-8,TILE-8);
+
+      ctx.globalAlpha=0.6;
+      ctx.fillStyle='#e9d5ff';
+      ctx.fillRect(px+12,py+12,TILE-24,TILE-24);
+
+      // Arrow hint
+      ctx.globalAlpha=0.6+pulse*0.3;
+      ctx.fillStyle='#fff';
+      ctx.font='bold 18px JetBrains Mono';
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText('⬇',px+TILE/2,py+TILE/2);
+    } else {
+      ctx.globalAlpha=0.25;
+      ctx.fillStyle=C_EXIT;
+      ctx.fillRect(px+4,py+4,TILE-8,TILE-8);
+      ctx.globalAlpha=0.15;
+      ctx.fillStyle='#4c1d95';
+      ctx.fillRect(px+12,py+12,TILE-24,TILE-24);
+
+      // Lock icon
+      ctx.globalAlpha=0.3;
+      ctx.fillStyle='#c084fc';
+      ctx.font='14px JetBrains Mono';
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText('⬇',px+TILE/2,py+TILE/2);
+    }
+    ctx.globalAlpha=1;
+  }
+
+  // Draw echo spawn effects
+  for(const fx of echoSpawnFx){
+    const p=1-fx.life/fx.maxLife;
+    const radius=TILE*p*3;
+    ctx.globalAlpha=(1-p)*0.3;
+    ctx.strokeStyle=fx.color;
+    ctx.lineWidth=2;
+    ctx.beginPath();
+    ctx.arc(fx.x,fx.y,radius,0,Math.PI*2);
+    ctx.stroke();
+    ctx.globalAlpha=1;
+  }
+
+  // Draw echoes
+  for(let i=0;i<echoes.length;i++){
+    const e=echoes[i];
+    const ex=e.drawX+TILE/2,ey=e.drawY+TILE/2;
+    const pulse=Math.sin(frameCount*0.1+i*2)*0.08;
+
+    // Ghost trail
+    ctx.globalAlpha=0.06;
+    ctx.fillStyle=e.color;
+    ctx.beginPath();
+    ctx.arc(ex,ey,TILE/2,0,Math.PI*2);
+    ctx.fill();
+
+    // Body
+    ctx.globalAlpha=0.45+pulse;
+    ctx.fillStyle=e.color;
+    ctx.beginPath();
+    ctx.arc(ex,ey,TILE/2-7,0,Math.PI*2);
+    ctx.fill();
+
+    // Glow ring
+    ctx.globalAlpha=0.12;
+    ctx.strokeStyle=e.color;
+    ctx.lineWidth=2;
+    ctx.beginPath();
+    ctx.arc(ex,ey,TILE/2-3,0,Math.PI*2);
+    ctx.stroke();
+
+    // Label
+    ctx.globalAlpha=0.7;
+    ctx.fillStyle='#fff';
+    ctx.font='bold 11px JetBrains Mono';
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText('E'+(i+1),ex,ey);
+    ctx.globalAlpha=1;
+  }
+
+  // Draw player
+  {
+    const px=player.drawX+TILE/2,py=player.drawY+TILE/2;
+    const pulse=Math.sin(frameCount*0.06);
+
+    // Outer glow
+    ctx.globalAlpha=0.08+pulse*0.03;
+    ctx.fillStyle=C_PLAYER;
+    ctx.beginPath();
+    ctx.arc(px,py,TILE/2+1,0,Math.PI*2);
+    ctx.fill();
+
+    // Body
+    ctx.globalAlpha=0.92;
+    ctx.fillStyle=C_PLAYER;
+    ctx.beginPath();
+    ctx.arc(px,py,TILE/2-7,0,Math.PI*2);
+    ctx.fill();
+
+    // Bright core
+    ctx.globalAlpha=0.3;
+    ctx.fillStyle='#fff';
+    ctx.beginPath();
+    ctx.arc(px,py,TILE/2-14,0,Math.PI*2);
+    ctx.fill();
+
+    // Specular highlight
+    ctx.globalAlpha=0.55;
+    ctx.fillStyle='#fff';
+    ctx.beginPath();
+    ctx.arc(px-3,py-4,3.5,0,Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha=1;
+  }
+
+  // Particles
+  for(const p of particles){
+    ctx.globalAlpha=Math.max(0,p.life/80);
+    ctx.fillStyle=p.color;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.size/2,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha=1;
+
+  ctx.restore(); // end screen shake
+
+  // Win overlay (outside shake)
+  if(phase==='win'){
+    const progress=1-winTimer/140;
+    const fadeIn=Math.min(1,progress*4);
+
+    ctx.fillStyle=`rgba(8,12,22,${0.5*fadeIn})`;
+    ctx.fillRect(0,0,W,H);
+
+    ctx.globalAlpha=fadeIn;
+
+    // Glowing title
+    ctx.fillStyle='#c084fc';
+    ctx.font='bold 32px Outfit';
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.shadowColor='#c084fc';ctx.shadowBlur=20;
+    ctx.fillText('COMPLETE',W/2,H/2-16);
+    ctx.shadowBlur=0;
+
+    ctx.fillStyle='#5af';
+    ctx.font='15px JetBrains Mono';
+    ctx.fillText(LEVELS[level].name,W/2,H/2+16);
+
+    // Echo count badge
+    if(echoes.length>0){
+      ctx.globalAlpha=fadeIn*0.5;
+      ctx.fillStyle='#3df0e0';
+      ctx.font='12px JetBrains Mono';
+      ctx.fillText(`${echoes.length} echo${echoes.length>1?'es':''} used`,W/2,H/2+38);
+    }
+
+    ctx.globalAlpha=1;
+  }
+
+  // Ambient + overlays
+  drawAmbientParticles(W,H);
+  drawScanlines(W,H);
+  drawVignette(W,H);
+}
+
+function drawAmbientParticles(W,H){
+  for(const p of ambientParticles){
+    p.x+=p.vx;p.y+=p.vy;
+    if(p.y<-5){p.y=H+5;p.x=Math.random()*W;}
+    if(p.x<-5)p.x=W+5;
+    if(p.x>W+5)p.x=-5;
+    ctx.globalAlpha=p.alpha*(0.5+Math.sin(frameCount*0.02+p.x)*0.5);
+    ctx.fillStyle=p.color;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.size,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+function drawScanlines(W,H){
+  ctx.fillStyle='rgba(0,0,0,0.04)';
+  for(let y=0;y<H;y+=3){
+    ctx.fillRect(0,y,W,1);
+  }
+  // Horizontal moving scanline
+  const scanY=(frameCount*0.7)%H;
+  ctx.fillStyle='rgba(85,170,255,0.02)';
+  ctx.fillRect(0,scanY,W,2);
+}
+
+function drawVignette(W,H){
+  const grd=ctx.createRadialGradient(W/2,H/2,W*0.3,W/2,H/2,W*0.8);
+  grd.addColorStop(0,'rgba(0,0,0,0)');
+  grd.addColorStop(1,'rgba(0,0,0,0.4)');
+  ctx.fillStyle=grd;
+  ctx.fillRect(0,0,W,H);
+}
+
+function updateParticles(){
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    p.x+=p.vx;p.y+=p.vy;
+    p.vy+=0.025;
+    p.vx*=0.995;
+    p.life--;
+    if(p.life<=0)particles.splice(i,1);
+  }
+}
+
+// ─── START ───
+init();
+})();
+</script>
+</body>
+</html>

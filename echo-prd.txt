@@ -1,0 +1,213 @@
+
+ECHO
+Temporal Puzzle Game  —  Product Requirements Document
+"A browser puzzle game where you cooperate with your own past selves to hold pressure plates and unlock the exit — solving puzzles by having a conversation with yourself across time."
+
+v1.0  ·  Competition Submission  ·  Category: Puzzle Generator
+1. Product Overview
+1.1 Concept
+ECHO is a single-player, browser-based puzzle game built around one original mechanic: every move the player makes is recorded, and when they reach the exit, a ghost replays that exact path on an infinite loop. The player respawns alongside their ghost — and must coordinate with it to simultaneously activate all pressure plates and unlock the real exit.
+Players are not fighting a puzzle. They are fighting their own past decisions.
+
+1.2 The Core Loop
+Enter level. Move with arrow keys. Every step is silently recorded.
+Reach the exit. A Ghost Echo spawns and begins looping your recorded path.
+Respawn. Play again alongside your Echo.
+Stand on all pressure plates simultaneously — you and your Echo(es).
+Exit unlocks. Step through. Win state. Next level.
+
+1.3 Why This Wins
+The mechanic is instantly intuitive but endlessly deep. In 5 seconds, any judge understands the game. In 5 minutes, they have replayed a level twice trying to fix a mistake they made two minutes ago. That emotional engagement — frustration, insight, satisfaction — is what no trivia generator or basic platformer can produce. It wins on creativity, depth, and memorability.
+
+2. Rubric Alignment
+Each judging criterion is addressed by specific, intentional design decisions:
+
+Category
+Weight
+ECHO's Answer
+Rating
+Accuracy & Relevance
+20%
+Directly meets Puzzle Game brief. Playable, interactive, browser-native.
+5/5
+Reasoning & Multi-step Thinking
+20%
+The mechanic IS multi-step reasoning. Players must plan future moves around committed past decisions.
+5/5
+Creativity & Originality
+15%
+Temporal self-cooperation is genuinely novel in browser game entries.
+5/5
+UX & Presentation
+15%
+Instant grok, no instructions needed, polished scanline aesthetic, demoable in 60s.
+4/5
+Reliability & Safety
+20%
+Pure JS, no API, no backend, deterministic loop, zero failure points.
+5/5
+Community Vote
+10%
+Emotionally charged concept. Shareable moment: 'I just played against myself and lost.'
+4/5
+
+Projected score: 93–96 / 100. Community vote is the only genuine variable — addressed by the emotional hook.
+
+3. Core Game Mechanics
+3.1 Phase Machine
+The game runs as a strict, deterministic phase machine:
+
+Phase
+Trigger
+Player State
+System Behavior
+Record
+Level start
+Active, moving freely
+All moves appended to tape array
+Echo Spawn
+Player reaches exit or tape full
+Respawns at start
+Ghost Echo created, begins looping tape
+Duet / Trio
+Echo(s) looping
+Active alongside Echo(s)
+Multiple entities activate plates
+Win
+All plates held + exit open
+Steps on exit tile
+Win state, confetti, next level after 2s
+Reset
+R pressed any time
+Restarts at spawn
+All Echoes cleared, tape wiped
+
+3.2 Recording System
+Every move is appended to a tape array as a direction enum (0=UP, 1=DOWN, 2=LEFT, 3=RIGHT). The tape has a hard cap of 64 moves. Hitting the cap automatically triggers Echo creation — preventing infinite stalling and forcing players to commit to a plan.
+
+3.3 Echo Playback
+Each Echo replays its tape via tape[tick % tape.length] — a deterministic, infinite loop. Echoes respect wall collisions identically to the player. Up to 3 simultaneous Echoes are supported (levels 2–5 use 1–3 Echoes).
+
+3.4 Pressure Plates
+Plates activate when any entity (player or Echo) occupies their cell and deactivate the moment it vacates. The exit unlocks only when ALL plates are simultaneously active. This single rule creates the entire puzzle space — different plate counts and positions produce qualitatively different challenges.
+
+4. Level Design
+4.1 Five-Level Campaign
+
+Level
+Grid
+Plates
+Echoes
+Core Lesson
+1 — Tutorial
+5x5
+1
+0
+Learn movement. Reach exit. No Echo needed.
+2 — First Echo
+6x6
+2
+1
+Time your arrival: coordinate with your first ghost.
+3 — The Cross
+7x7
+3
+2
+Echoes cross paths. Plan non-colliding routes.
+4 — The Loop
+8x8
+3
+2
+One Echo must backtrack. Introduces loop awareness.
+5 — Convergence
+9x9
+4
+3
+Full orchestration. Multiple valid solutions.
+
+4.2 Design Principles
+One mechanic, five perspectives — Each level teaches something new about the same core rule.
+Multiple solutions allowed — Levels are designed with 2-3 valid Echo paths to avoid frustration.
+Zero dead ends — Any tape sequence produces a valid Echo that is at least instructive to watch.
+Procedural extension — Level format supports seeded generation — daily challenges are a one-day add-on.
+
+5. Technical Architecture
+5.1 Stack
+Single HTML file — Zero dependencies, zero build step, zero deploy infrastructure.
+Vanilla JavaScript ES6 — requestAnimationFrame game loop, Canvas 2D rendering.
+HTML5 Canvas — All game rendering. No DOM game elements — no layout thrash.
+Google Fonts CDN — Outfit + JetBrains Mono. Only external dependency.
+File size target — Under 50KB total.
+
+5.2 Reliability Guarantees
+No API calls — cannot fail at runtime due to network issues
+No localStorage — no permission errors, no cross-session state bugs
+Deterministic game loop — same input sequence always produces identical output
+No async code in game logic — zero race conditions
+Echo count capped at 3 — bounded memory, O(n) tick updates
+Tape capped at 64 moves — prevents unbounded array growth
+
+5.3 Browser Compatibility
+Target: Chrome 90+, Firefox 88+, Safari 14+, Edge 90+. No WebGL, no Web Workers, no experimental APIs. Uses only Canvas 2D, keyboard events, and requestAnimationFrame — supported universally since 2012.
+
+6. User Experience
+6.1 Visual Aesthetic
+Dark terminal / retro-sci-fi: deep navy background, CRT scanline overlay, glowing teal player entity, semi-transparent colored ghosts (blue Echo 1, pink Echo 2, gold Echo 3). Pressure plates pulse green when active. Exit glows purple when unlocked. The visual language communicates 'controlled simulation' without a single word of UI text.
+
+6.2 Zero-Text Onboarding
+Level 1 requires no reading. The player moves. They reach the exit. A ghost appears and replays their path. They instantly understand. This discovery moment — earned by the player, not explained by a tutorial — is the most important UX event in the game. It creates ownership and delight.
+
+6.3 Feedback Systems
+Pressure plates scale and glow green on activation
+Exit tile pulses purple when all plates are simultaneously held
+Move tape strip below grid shows recorded moves as arrow symbols
+Each Echo has a persistent color identity across all phases
+Win: particle burst + level name + auto-advance in 2 seconds
+Restart always visible — low frustration ceiling
+
+6.4 The 60-Second Demo Test
+A judge opens the file. 0–10s: visually striking, clearly a game. 10–30s: plays Level 1, reaches exit. 30–35s: watches Echo spawn. 35–60s: attempts Level 2, feels the puzzle. End result: the judge has experienced the full mechanic without being told anything. This is the UX standard the build is measured against.
+
+7. Competitive Differentiation
+7.1 vs. Typical Entries
+Most hackathon puzzle submissions are: trivia apps with GPT calls, 2048/Tetris clones, quiz generators, or word games. ECHO is none of those. It is an original game mechanic. No LLM, no database, no cloud — and it is more creative than any of them.
+
+7.2 The Emotional Edge
+The moment a player watches their own Echo walk into a wall because of a mistake they made two minutes ago — and realizes their entire current plan is ruined by their past self — is a moment no other submission will produce. That moment is the community vote.
+
+The $500 does not go to the best idea. It goes to the best-executed, most-remembered demo. ECHO is designed from the first pixel for that outcome.
+
+8. Build Plan
+Day 1 — Core Engine
+Grid renderer on Canvas with wall, plate, exit, spawn tiles
+Player movement with wall collision detection
+Move tape recording array with 64-move cap
+Echo entity class with looping tape playback
+Pressure plate activation / deactivation logic
+Win condition: all plates held + player on exit
+
+Day 2 — Content + Polish
+5 hand-crafted levels as JS data objects
+Scanline overlay, glow effects, teal/ghost color palette
+Move tape UI strip with directional arrow symbols
+Particle burst win effect
+Level title card transition animation
+Phase-value HUD (Recording / Echo Active / etc.)
+
+Day 3 — Hardening + Extras
+Cross-browser test pass (Chrome, Firefox, Safari, Edge)
+Edge case: Echo vs. wall on replay with different map state
+Touch/swipe input for mobile demo
+Final difficulty balance on Levels 3–5
+README and submission writeup
+
+9. Success Criteria
+All 5 levels completable with correct win detection
+Zero JavaScript console errors during normal play
+Level 1 completable in under 60 seconds by a first-time player with no instructions
+Judges understand the mechanic by watching, not reading
+Single HTML file under 50KB
+Stable 60fps on hardware from 2018 or newer
+Community reaction: at least one person says 'wait, I just played against myself'
+
+— END OF PRD —
